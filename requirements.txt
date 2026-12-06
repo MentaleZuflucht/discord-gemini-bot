@@ -1,3 +1,4 @@
 discord.py>=2.6,<3
 httpx>=0.28,<1
 python-dotenv>=1.0,<2
+tzdata>=2024.1

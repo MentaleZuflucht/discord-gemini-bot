@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import time
-from datetime import datetime
+from datetime import datetime, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import discord
 from discord import app_commands
@@ -26,7 +27,7 @@ GEMINI_ICON_URL = (
 
 
 class PromptBot(discord.Client):
-    def __init__(self, gemini: GeminiClient, guild_id: int | None) -> None:
+    def __init__(self, gemini: GeminiClient, guild_id: int | None, timezone: tzinfo | None = None) -> None:
         super().__init__(
             intents=discord.Intents.none(),
             chunk_guilds_at_startup=False,
@@ -34,6 +35,8 @@ class PromptBot(discord.Client):
         )
         self.gemini = gemini
         self.guild_id = guild_id
+        # None means the host's local time zone.
+        self.timezone = timezone
         self.tree = app_commands.CommandTree(self)
         self.tree.error(self.on_app_command_error)
 
@@ -98,7 +101,7 @@ async def prompt(
 
     started = time.perf_counter()
     try:
-        reply = await client.gemini.generate(cleaned)
+        reply = await client.gemini.generate(cleaned, now=local_now(client.timezone))
     except GeminiError as exc:
         logger.warning("No reply for /prompt: %s", exc)
         await interaction.followup.send(str(exc))
@@ -110,7 +113,7 @@ async def prompt(
 
     elapsed = time.perf_counter() - started
     parts = compose_embed_descriptions(reply.text, cleaned)
-    footer = format_reply_footer(reply.model, elapsed, datetime.now())
+    footer = format_reply_footer(reply.model, elapsed, local_now(client.timezone))
     logger.debug("Reply from %s in %.1fs, sent as %s embed(s).", reply.model, elapsed, len(parts))
     last = len(parts) - 1
     for index, part in enumerate(parts):
@@ -118,6 +121,11 @@ async def prompt(
         if index == last:
             embed.set_footer(text=footer, icon_url=GEMINI_ICON_URL)
         await interaction.followup.send(embed=embed)
+
+
+def local_now(timezone: tzinfo | None) -> datetime:
+    """The current time in `timezone`, or in the host's zone when it is None."""
+    return datetime.now().astimezone(timezone)
 
 
 def format_reply_footer(model: str, elapsed_seconds: float, when: datetime) -> str:
@@ -161,6 +169,20 @@ def _required_env(name: str) -> str:
     return value
 
 
+def _timezone_from_env() -> ZoneInfo | None:
+    name = os.environ.get("TIMEZONE", "").strip()
+    if not name:
+        logger.info("TIMEZONE is not set; using the host's time zone.")
+        return None
+    try:
+        zone = ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        logger.critical("TIMEZONE=%r is not a known time zone. Use a name like Europe/Berlin.", name)
+        raise SystemExit(1) from None
+    logger.info("Using time zone %s.", name)
+    return zone
+
+
 def main() -> None:
     global bot_client
     load_dotenv()
@@ -173,8 +195,9 @@ def main() -> None:
     logger.info("Loaded %s Gemini API key(s).", len(api_keys))
     raw_guild = os.environ.get("DISCORD_GUILD_ID", "").strip()
     guild_id = int(raw_guild) if raw_guild else None
+    timezone = _timezone_from_env()
 
-    bot_client = PromptBot(GeminiClient(api_keys), guild_id)
+    bot_client = PromptBot(GeminiClient(api_keys), guild_id, timezone)
     try:
         # log_handler=None keeps discord.py from adding its own handler; its logs go through ours.
         bot_client.run(token, log_handler=None)

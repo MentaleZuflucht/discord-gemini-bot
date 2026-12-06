@@ -33,7 +33,13 @@ DISCORD_GUILD_ID=
 
 # Optional. DEBUG, INFO, WARNING or ERROR. Defaults to INFO.
 LOG_LEVEL=INFO
+
+# Optional. Time zone the bot tells Gemini it is in, like Europe/Berlin.
+# Defaults to the host's zone, which is UTC inside Docker.
+TIMEZONE=
 ```
+
+Each request tells Gemini the current date and time, so it can answer "what day is it" and joke about someone asking questions at 3am. Set `TIMEZONE` so that time matches your server's, not the container's UTC clock. It is also used for the time in the reply footer.
 
 Get a Gemini API key from [Google AI Studio](https://aistudio.google.com/apikey).
 

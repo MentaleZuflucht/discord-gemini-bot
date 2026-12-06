@@ -7,7 +7,10 @@ updating the free-model list does not break these tests.
 from __future__ import annotations
 
 import asyncio
+import json
+from datetime import datetime
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 
 import discord
 import httpx
@@ -25,6 +28,7 @@ from gemini_client import (
     is_text_chat_model,
     parse_api_keys,
     rank_models,
+    system_instruction,
 )
 
 BEST, SECOND = PREFERRED_FREE_MODELS[0], PREFERRED_FREE_MODELS[1]
@@ -115,6 +119,29 @@ def test_generate_skips_thought_parts():
     body = {"candidates": [{"content": {"parts": parts}}]}
     _, transport = fake_gemini(lambda key, model: httpx.Response(200, json=body))
     assert run_generate(transport, ["key-a"]).text == "answer"
+
+
+def test_generate_tells_the_model_the_given_time():
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/models"):
+            return httpx.Response(200, json=listed(BEST))
+        seen.append(json.loads(request.content)["systemInstruction"]["parts"][0]["text"])
+        return httpx.Response(200, json=reply("go to bed"))
+
+    now = datetime(2026, 12, 6, 3, 7, tzinfo=ZoneInfo("Europe/Berlin"))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+            return await GeminiClient(["key-a"], client=http).generate("hi", now=now)
+
+    asyncio.run(go())
+    assert "Sunday, 06 December 2026, 03:07 (CET)" in seen[0]
+
+
+def test_system_instruction_without_a_zone_still_has_the_time():
+    assert "Thursday, 01 January 2026, 23:59" in system_instruction(datetime(2026, 1, 1, 23, 59))
 
 
 def test_generate_falls_back_to_next_model_on_quota():
@@ -238,14 +265,14 @@ class FakeInteraction:
 
 def run_prompt(monkeypatch, generate, message: str = "hello") -> FakeInteraction:
     gemini = SimpleNamespace(generate=generate)
-    monkeypatch.setattr(bot, "bot_client", SimpleNamespace(gemini=gemini))
+    monkeypatch.setattr(bot, "bot_client", SimpleNamespace(gemini=gemini, timezone=None))
     interaction = FakeInteraction()
     asyncio.run(bot.prompt.callback(interaction, message))
     return interaction
 
 
 def test_prompt_sends_long_reply_as_embeds_with_footer_on_the_last(monkeypatch):
-    async def generate(prompt):
+    async def generate(prompt, now=None):
         return GeminiReply("x " * 5000, BEST)
 
     interaction = run_prompt(monkeypatch, generate)
@@ -258,14 +285,34 @@ def test_prompt_sends_long_reply_as_embeds_with_footer_on_the_last(monkeypatch):
 
 
 def test_prompt_sends_gemini_errors_as_text(monkeypatch):
-    async def generate(prompt):
+    async def generate(prompt, now=None):
         raise GeminiError(QUOTA_MESSAGE)
 
     assert run_prompt(monkeypatch, generate).sent == [QUOTA_MESSAGE]
 
 
+def test_prompt_passes_the_current_time_in_the_configured_zone(monkeypatch):
+    seen: list[datetime] = []
+
+    async def generate(prompt, now=None):
+        seen.append(now)
+        return GeminiReply("ok", BEST)
+
+    gemini = SimpleNamespace(generate=generate)
+    zone = ZoneInfo("America/New_York")
+    monkeypatch.setattr(bot, "bot_client", SimpleNamespace(gemini=gemini, timezone=zone))
+    asyncio.run(bot.prompt.callback(FakeInteraction(), "hello"))
+    assert seen[0].tzinfo == zone
+
+
+def test_unknown_timezone_stops_the_bot(monkeypatch):
+    monkeypatch.setenv("TIMEZONE", "Mars/Olympus_Mons")
+    with pytest.raises(SystemExit):
+        bot._timezone_from_env()
+
+
 def test_prompt_rejects_a_blank_message(monkeypatch):
-    async def generate(prompt):
+    async def generate(prompt, now=None):
         raise AssertionError("Gemini should not be called")
 
     interaction = run_prompt(monkeypatch, generate, message="   ")
