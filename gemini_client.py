@@ -18,7 +18,7 @@ MAX_MODELS_TO_TRY = 4
 # Thinking tokens count toward this, so leave room beyond the short reply.
 # Output tokens do not count against the free quota.
 MAX_OUTPUT_TOKENS = 8192
-THINKING_LEVEL = "MEDIUM"
+THINKING_LEVEL = "HIGH"
 # How long a model is skipped for a key after it runs out of quota.
 QUOTA_COOLDOWN_SECONDS = 60
 DAILY_QUOTA_COOLDOWN_SECONDS = 1800
